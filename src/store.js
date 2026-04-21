@@ -26,6 +26,22 @@ export async function deletePayment(id) {
   await deleteDoc(doc(db, 'payments', String(id)));
 }
 
+// ── User profiles ──────────────────────────────────────────────────────────────
+
+export async function getUserProfile(uid) {
+  const snap = await getDoc(doc(db, 'users', uid));
+  return snap.exists() ? snap.data() : null;
+}
+
+export async function saveUserProfile(uid, data) {
+  await setDoc(doc(db, 'users', uid), data, { merge: true });
+}
+
+export async function getAllUserProfiles() {
+  const snap = await getDocs(collection(db, 'users'));
+  return snap.docs.map(d => d.data());
+}
+
 export async function publishInvoice(payment) {
   const token = Math.random().toString(36).slice(2) + Date.now().toString(36);
   await setDoc(doc(db, 'publicInvoices', token), {

@@ -14,7 +14,7 @@ const PRIORITY_DOT = {
   Low:    'bg-green-500',
 };
 
-export default function Dashboard({ callouts, inventory, payments, onNav, onLogout }) {
+export default function Dashboard({ callouts, inventory, payments, onNav, onLogout, userProfile }) {
   const active     = callouts.filter(c => c.status !== 'Completed' && c.status !== 'Cancelled');
   const lowStock   = inventory.filter(i => i.quantity <= i.minStock);
   const pending    = payments.filter(p => p.status === 'Pending');
@@ -36,7 +36,11 @@ export default function Dashboard({ callouts, inventory, payments, onNav, onLogo
           </div>
           <div>
             <h1 className="text-xl font-bold text-gray-900 leading-tight">TruckPro Dispatch</h1>
-            <p className="text-xs text-gray-500">Mobile Repair &amp; Towing</p>
+            <p className="text-xs text-gray-500">
+              {userProfile
+                ? `${userProfile.displayName || userProfile.email} · ${userProfile.role === 'admin' ? 'Admin' : 'Technician'}`
+                : 'Mobile Repair & Towing'}
+            </p>
           </div>
         </div>
         <button
