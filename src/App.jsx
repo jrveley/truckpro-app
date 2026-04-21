@@ -46,6 +46,7 @@ export default function App() {
   const [payments, setPayments]       = useState([]);
   const [dataReady, setDataReady]     = useState(false);
   const [tab, setTab]                 = useState('dashboard');
+  const [pendingInvoiceCallout, setPendingInvoiceCallout] = useState(null);
 
   // ── Auth state ────────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -141,9 +142,21 @@ export default function App() {
             userProfile={userProfile}
           />
         )}
-        {tab === 'callouts'  && <Callouts  callouts={callouts} />}
+        {tab === 'callouts'  && (
+          <Callouts
+            callouts={callouts}
+            onCreateInvoice={c => { setPendingInvoiceCallout(c); setTab('payments'); }}
+          />
+        )}
         {tab === 'inventory' && <Inventory inventory={inventory} />}
-        {tab === 'payments'  && <Payments  payments={payments} callouts={callouts} />}
+        {tab === 'payments'  && (
+          <Payments
+            payments={payments}
+            callouts={callouts}
+            pendingInvoiceCallout={pendingInvoiceCallout}
+            onClearPendingInvoice={() => setPendingInvoiceCallout(null)}
+          />
+        )}
         {tab === 'admin' && isAdmin && <AdminPanel currentUser={user} />}
       </div>
 

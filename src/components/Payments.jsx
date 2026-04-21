@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import {
   Plus, X, CheckCircle, Clock, ChevronDown, ChevronUp,
-  Mail, Send, Copy, ExternalLink, MessageSquare,
+  Mail, Send, Copy, ExternalLink, MessageSquare, ClipboardList, Wrench, AlertTriangle,
 } from 'lucide-react';
 import { savePayment, deletePayment, publishInvoice, nextId, fmtCurrency, fmtDate } from '../store';
 
@@ -24,23 +24,44 @@ const EMPTY_FORM = {
   lineItems: [{ ...EMPTY_LINE }],
   status: 'Pending',
   method: '',
+  invoiceNumOverride: '', // set when creating from a WO so num matches WO#
+  woNotes: [],           // embedded work order service notes
 };
 
 function lineTotal(p) { return p.lineItems.reduce((s, l) => s + Number(l.amount), 0); }
 
 function buildMailto(p) {
   const total = lineTotal(p);
-  const lines = p.lineItems
-    .map(l => `  - ${l.description}: ${fmtCurrency(l.amount)}`)
-    .join('\n');
+  const lines = p.lineItems.map(l => `  - ${l.description}: ${fmtCurrency(l.amount)}`).join('\n');
+  const noteLines = (p.woNotes || []).flatMap(n => {
+    const parts = [];
+    if (n.serviceType) parts.push(`Service: ${n.serviceType}`);
+    if (n.serviceNeeded) parts.push(`Needed: ${n.serviceNeeded}`);
+    if (n.servicePerformed) parts.push(`Performed: ${n.servicePerformed}`);
+    if (n.serviceDeclined) parts.push(`Declined: ${n.serviceDeclined}`);
+    return parts;
+  });
+  const notesSection = noteLines.length
+    ? `\nWORK ORDER NOTES:\n${noteLines.map(l => `  ${l}`).join('\n')}\n`
+    : '';
   const body = encodeURIComponent(
-    `Hello ${p.customerName},\n\nPlease find your invoice details below.\n\nInvoice #: ${p.invoiceNum}\nDate: ${fmtDate(p.issuedAt)}\n\nLINE ITEMS:\n${lines}\n\nTOTAL DUE: ${fmtCurrency(total)}\n\n${p.status === 'Paid' ? `Payment received ${fmtDate(p.paidAt)} via ${p.method}. Thank you!` : 'Payment is due upon receipt. Thank you for your business!'}\n\n— TruckPro Dispatch`
+    `Hello ${p.customerName},\n\nPlease find your invoice details below.\n\nInvoice #: ${p.invoiceNum}\nDate: ${fmtDate(p.issuedAt)}\n\nLINE ITEMS:\n${lines}\n\nTOTAL DUE: ${fmtCurrency(total)}\n${notesSection}\n${p.status === 'Paid' ? `Payment received ${fmtDate(p.paidAt)} via ${p.method}. Thank you!` : 'Payment is due upon receipt. Thank you for your business!'}\n\n— TruckPro Dispatch`
   );
   const subject = encodeURIComponent(`Invoice ${p.invoiceNum} – TruckPro Dispatch`);
   return `mailto:${p.customerEmail || ''}?subject=${subject}&body=${body}`;
 }
 
-export default function Payments({ payments, callouts }) {
+// Build auto line items from a callout
+function buildLinesFromCallout(c) {
+  const items = [];
+  if (Number(c.laborHours) > 0)
+    items.push({ description: `Labor – ${c.laborHours} hrs @ $285/hr`, amount: String((Number(c.laborHours) * 285).toFixed(2)) });
+  if (Number(c.milesDriven) > 0)
+    items.push({ description: `Mileage – ${c.milesDriven} mi @ $3/mi`, amount: String((Number(c.milesDriven) * 3).toFixed(2)) });
+  return items.length > 0 ? items : [{ ...EMPTY_LINE }];
+}
+
+export default function Payments({ payments, callouts, pendingInvoiceCallout, onClearPendingInvoice }) {
   const [filter, setFilter]       = useState('All');
   const [showForm, setShowForm]   = useState(false);
   const [form, setForm]           = useState(EMPTY_FORM);
@@ -49,8 +70,34 @@ export default function Payments({ payments, callouts }) {
   const [errors, setErrors]       = useState({});
   const [markingPaid, setMarkingPaid] = useState(null);
   const [payMethod, setPayMethod] = useState('');
-  const [shareModal, setShareModal] = useState(null); // { url }
-  const [sending, setSending] = useState(null); // invoiceId being published
+  const [shareModal, setShareModal] = useState(null);
+  const [sending, setSending] = useState(null);
+
+  // Auto-open form when a callout is passed from the WO view
+  useEffect(() => {
+    if (!pendingInvoiceCallout) return;
+    const c = pendingInvoiceCallout;
+    setForm({
+      ...EMPTY_FORM,
+      customerName:       c.customerName,
+      customerPhone:      c.phone || '',
+      calloutId:          String(c.id),
+      lineItems:          buildLinesFromCallout(c),
+      invoiceNumOverride: `INV-${c.woNumber}`,
+      woNotes: (c.issues || [])
+        .map(i => ({
+          serviceType:     i.serviceType     || '',
+          serviceNeeded:   i.serviceNeeded   || '',
+          servicePerformed: i.servicePerformed || '',
+          serviceDeclined: i.serviceDeclined || '',
+        }))
+        .filter(n => n.serviceNeeded || n.servicePerformed || n.serviceDeclined),
+    });
+    setEditing(null);
+    setErrors({});
+    setShowForm(true);
+    onClearPendingInvoice?.();
+  }, [pendingInvoiceCallout]); // eslint-disable-line
 
   const filters = ['All', 'Pending', 'Paid', 'Overdue', 'Void'];
   const visible = filter === 'All' ? payments : payments.filter(p => p.status === filter);
@@ -71,16 +118,19 @@ export default function Payments({ payments, callouts }) {
     setForm({ ...EMPTY_FORM, lineItems: [{ ...EMPTY_LINE }] });
     setEditing(null); setErrors({}); setShowForm(true);
   }
+
   function openEdit(p) {
     setForm({
-      customerName:  p.customerName,
-      customerEmail: p.customerEmail || '',
-      customerPhone: p.customerPhone || '',
-      paymentLink:   p.paymentLink || '',
-      calloutId:     p.calloutId || '',
-      lineItems:     p.lineItems.map(l => ({ ...l })),
-      status:        p.status,
-      method:        p.method || '',
+      customerName:       p.customerName,
+      customerEmail:      p.customerEmail || '',
+      customerPhone:      p.customerPhone || '',
+      paymentLink:        p.paymentLink || '',
+      calloutId:          p.calloutId ? String(p.calloutId) : '',
+      lineItems:          p.lineItems.map(l => ({ ...l })),
+      status:             p.status,
+      method:             p.method || '',
+      invoiceNumOverride: '',   // don't re-override on edit
+      woNotes:            p.woNotes || [],
     });
     setEditing(p.id); setErrors({}); setShowForm(true);
   }
@@ -90,7 +140,7 @@ export default function Payments({ payments, callouts }) {
     try {
       const token = await publishInvoice(p);
       const url = `${window.location.origin}${window.location.pathname}?invoice=${token}`;
-      setShareModal({ url, email: p.customerEmail, phone: p.customerPhone, invoiceNum: p.invoiceNum });
+      setShareModal({ url, email: p.customerEmail, phone: p.customerPhone, invoiceNum: p.invoiceNum, payment: p });
     } finally {
       setSending(null);
     }
@@ -113,18 +163,20 @@ export default function Payments({ payments, callouts }) {
         lineItems:     items,
         status:        form.status,
         method:        form.method,
+        woNotes:       form.woNotes,
       });
     } else {
       const num = nextId(payments);
       await savePayment({
         id:            num,
-        invoiceNum:    `INV-${String(num + 41).padStart(4, '0')}`,
+        invoiceNum:    form.invoiceNumOverride || `INV-${String(num + 41).padStart(4, '0')}`,
         customerName:  form.customerName,
         customerEmail: form.customerEmail,
         customerPhone: form.customerPhone,
         paymentLink:   form.paymentLink,
         calloutId:     form.calloutId || null,
         lineItems:     items,
+        woNotes:       form.woNotes,
         status:        'Pending',
         method:        '',
         issuedAt:      now,
@@ -138,8 +190,7 @@ export default function Payments({ payments, callouts }) {
     if (!payMethod) return;
     const p = payments.find(p => p.id === id);
     await savePayment({ ...p, status: 'Paid', method: payMethod, paidAt: new Date().toISOString() });
-    setMarkingPaid(null);
-    setPayMethod('');
+    setMarkingPaid(null); setPayMethod('');
   }
 
   async function handleVoid(id) {
@@ -160,6 +211,13 @@ export default function Payments({ payments, callouts }) {
       items[i] = { ...items[i], [key]: value };
       return { ...f, lineItems: items };
     });
+  }
+
+  // Linked callout name for badge in the card
+  function linkedWoNum(calloutId) {
+    if (!calloutId) return null;
+    const c = callouts.find(c => String(c.id) === String(calloutId));
+    return c ? c.woNumber : null;
   }
 
   return (
@@ -219,6 +277,7 @@ export default function Payments({ payments, callouts }) {
           const s     = STATUS_STYLE[p.status] || STATUS_STYLE['Pending'];
           const total = lineTotal(p);
           const open  = expanded === p.id;
+          const wo    = linkedWoNum(p.calloutId);
           return (
             <div key={p.id} className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
               <div className="p-3 cursor-pointer" onClick={() => setExpanded(open ? null : p.id)}>
@@ -226,6 +285,11 @@ export default function Payments({ payments, callouts }) {
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-xs font-mono font-semibold text-gray-500">{p.invoiceNum}</span>
+                      {wo && (
+                        <span className="text-xs font-semibold text-blue-600 bg-blue-50 px-1.5 py-0.5 rounded font-mono">
+                          WO#{wo}
+                        </span>
+                      )}
                       <span className={`flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full ${s.bg} ${s.text}`}>
                         {s.icon} {p.status}
                       </span>
@@ -261,6 +325,55 @@ export default function Payments({ payments, callouts }) {
                     </div>
                   </div>
 
+                  {/* Work order notes */}
+                  {p.woNotes && p.woNotes.length > 0 && (
+                    <div className="bg-gray-50 rounded-xl overflow-hidden border border-gray-200">
+                      <p className="text-xs font-bold text-gray-500 uppercase tracking-wide px-3 py-2 border-b border-gray-200 bg-gray-100">
+                        Work Order Notes
+                      </p>
+                      <div className="p-3 space-y-3">
+                        {p.woNotes.map((n, i) => (
+                          <div key={i} className="space-y-1.5">
+                            {n.serviceType && (
+                              <span className="inline-block text-xs font-semibold px-2 py-0.5 rounded-full bg-blue-100 text-blue-700">
+                                {n.serviceType}
+                              </span>
+                            )}
+                            {n.serviceNeeded && (
+                              <div className="flex items-start gap-1.5">
+                                <ClipboardList className="w-3.5 h-3.5 text-amber-500 mt-0.5 shrink-0" />
+                                <div>
+                                  <p className="text-xs font-semibold text-amber-700">Needed</p>
+                                  <p className="text-xs text-gray-700">{n.serviceNeeded}</p>
+                                </div>
+                              </div>
+                            )}
+                            {n.servicePerformed && (
+                              <div className="flex items-start gap-1.5">
+                                <Wrench className="w-3.5 h-3.5 text-green-600 mt-0.5 shrink-0" />
+                                <div>
+                                  <p className="text-xs font-semibold text-green-700">Performed</p>
+                                  <p className="text-xs text-gray-700">{n.servicePerformed}</p>
+                                </div>
+                              </div>
+                            )}
+                            {n.serviceDeclined && (
+                              <div className="flex items-start gap-1.5">
+                                <AlertTriangle className="w-3.5 h-3.5 text-orange-500 mt-0.5 shrink-0" />
+                                <div>
+                                  <p className="text-xs font-semibold text-orange-600">Recommended but Declined</p>
+                                  <p className="text-xs text-orange-700">{n.serviceDeclined}</p>
+                                </div>
+                              </div>
+                            )}
+                            {i < p.woNotes.length - 1 && <div className="border-t border-dashed border-gray-200 pt-1" />}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Paid confirmation */}
                   {p.status === 'Paid' && (
                     <div className="flex items-center gap-2 text-xs text-green-700 bg-green-50 rounded-lg p-2">
                       <CheckCircle className="w-3.5 h-3.5" />
@@ -268,7 +381,7 @@ export default function Payments({ payments, callouts }) {
                     </div>
                   )}
 
-                  {/* Payment link */}
+                  {/* Pay Now button */}
                   {p.paymentLink && p.status !== 'Paid' && p.status !== 'Void' && (
                     <a
                       href={p.paymentLink}
@@ -280,7 +393,7 @@ export default function Payments({ payments, callouts }) {
                     </a>
                   )}
 
-                  {/* Mark paid inline */}
+                  {/* Mark paid */}
                   {(p.status === 'Pending' || p.status === 'Overdue') && (
                     markingPaid === p.id ? (
                       <div className="space-y-2">
@@ -293,15 +406,10 @@ export default function Payments({ payments, callouts }) {
                           {METHODS.map(m => <option key={m}>{m}</option>)}
                         </select>
                         <div className="flex gap-2">
-                          <button
-                            className="flex-1 bg-green-600 text-white text-xs font-bold py-2 rounded-lg"
-                            onClick={() => handleMarkPaid(p.id)}
-                          >
+                          <button className="flex-1 bg-green-600 text-white text-xs font-bold py-2 rounded-lg" onClick={() => handleMarkPaid(p.id)}>
                             Confirm Payment
                           </button>
-                          <button className="text-xs text-gray-500 px-3" onClick={() => setMarkingPaid(null)}>
-                            Cancel
-                          </button>
+                          <button className="text-xs text-gray-500 px-3" onClick={() => setMarkingPaid(null)}>Cancel</button>
                         </div>
                       </div>
                     ) : (
@@ -321,10 +429,10 @@ export default function Payments({ payments, callouts }) {
                     disabled={sending === p.id}
                   >
                     <Send className="w-4 h-4" />
-                    {sending === p.id ? 'Generating link…' : p.publicToken ? 'Resend Invoice' : 'Send Invoice to Customer'}
+                    {sending === p.id ? 'Generating link…' : p.publicToken ? 'Resend Invoice Link' : 'Send Invoice to Customer'}
                   </button>
 
-                  {/* Action buttons */}
+                  {/* Action row */}
                   <div className="flex gap-2 pt-1 border-t border-gray-100 flex-wrap">
                     <button className="flex-1 text-xs font-semibold text-blue-700 py-1.5 rounded-lg bg-blue-50" onClick={() => openEdit(p)}>
                       Edit
@@ -335,6 +443,14 @@ export default function Payments({ payments, callouts }) {
                         className="flex-1 flex items-center justify-center gap-1 text-xs font-semibold text-purple-700 py-1.5 rounded-lg bg-purple-50"
                       >
                         <Mail className="w-3.5 h-3.5" /> Email
+                      </a>
+                    )}
+                    {p.customerPhone && p.publicToken && (
+                      <a
+                        href={`sms:${p.customerPhone}?body=${encodeURIComponent(`Hi! Your invoice ${p.invoiceNum} from TruckPro Dispatch is ready. View & pay here: ${window.location.origin}${window.location.pathname}?invoice=${p.publicToken}`)}`}
+                        className="flex-1 flex items-center justify-center gap-1 text-xs font-semibold text-green-700 py-1.5 rounded-lg bg-green-50"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" /> Text
                       </a>
                     )}
                     {p.status !== 'Void' && p.status !== 'Paid' && (
@@ -353,15 +469,30 @@ export default function Payments({ payments, callouts }) {
         })}
       </div>
 
-      {/* Modal form */}
+      {/* Invoice form modal */}
       {showForm && (
         <div className="fixed inset-0 bg-black/40 z-50 flex items-end" onClick={() => setShowForm(false)}>
           <div className="bg-white w-full rounded-t-2xl max-h-[92vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
             <div className="flex items-center justify-between p-4 border-b border-gray-100 sticky top-0 bg-white">
-              <h2 className="text-base font-bold text-gray-900">{editing ? 'Edit Invoice' : 'New Invoice'}</h2>
+              <div>
+                <h2 className="text-base font-bold text-gray-900">{editing ? 'Edit Invoice' : 'New Invoice'}</h2>
+                {form.invoiceNumOverride && (
+                  <p className="text-xs text-blue-700 font-mono font-bold">{form.invoiceNumOverride}</p>
+                )}
+              </div>
               <button onClick={() => setShowForm(false)}><X className="w-5 h-5 text-gray-500" /></button>
             </div>
             <div className="p-4 space-y-3">
+
+              {/* WO notes preview banner (if pre-filled from a WO) */}
+              {form.woNotes.length > 0 && !editing && (
+                <div className="bg-blue-50 border border-blue-200 rounded-xl px-3 py-2">
+                  <p className="text-xs font-semibold text-blue-700">
+                    ✓ Work order notes attached ({form.woNotes.length} service{form.woNotes.length !== 1 ? 's' : ''})
+                  </p>
+                </div>
+              )}
+
               <FormField label="Customer Name *" error={errors.customerName}>
                 <input className={inp(errors.customerName)} value={form.customerName} onChange={e => setForm(f => ({ ...f, customerName: e.target.value }))} placeholder="Company or person name" />
               </FormField>
@@ -379,14 +510,14 @@ export default function Payments({ payments, callouts }) {
                 <input className={inp()} type="url" value={form.paymentLink} onChange={e => setForm(f => ({ ...f, paymentLink: e.target.value }))} placeholder="https://buy.stripe.com/..." />
               </FormField>
 
-              <FormField label="Link to Callout (optional)">
+              <FormField label="Link to Work Order (optional)">
                 <select className={inp()} value={form.calloutId} onChange={e => {
                   const id = e.target.value;
                   const c  = callouts.find(c => String(c.id) === id);
                   setForm(f => ({ ...f, calloutId: id, customerName: c ? c.customerName : f.customerName }));
                 }}>
                   <option value="">— None —</option>
-                  {callouts.map(c => <option key={c.id} value={c.id}>#{c.id} – {c.customerName}</option>)}
+                  {callouts.map(c => <option key={c.id} value={c.id}>WO#{c.woNumber} – {c.customerName}</option>)}
                 </select>
               </FormField>
 
@@ -452,13 +583,13 @@ export default function Payments({ payments, callouts }) {
             <div className="flex items-center justify-between p-4 border-b border-gray-100">
               <div className="flex items-center gap-2">
                 <Send className="w-5 h-5 text-blue-700" />
-                <h2 className="text-base font-bold text-gray-900">Invoice Ready to Send</h2>
+                <h2 className="text-base font-bold text-gray-900">Send Invoice</h2>
               </div>
               <button onClick={() => setShareModal(null)}><X className="w-5 h-5 text-gray-500" /></button>
             </div>
             <div className="p-4 space-y-4">
               <p className="text-sm text-gray-600">
-                Share this link with <span className="font-semibold">{shareModal.invoiceNum}</span>. The customer can view and pay the invoice without logging in.
+                Share <span className="font-semibold">{shareModal.invoiceNum}</span> — the customer can view and pay without logging in.
               </p>
 
               {/* URL copy box */}
@@ -471,36 +602,36 @@ export default function Payments({ payments, callouts }) {
                 />
                 <button
                   className="flex items-center gap-1 bg-gray-100 text-gray-700 text-xs font-semibold px-3 py-2 rounded-lg shrink-0"
-                  onClick={() => { navigator.clipboard.writeText(shareModal.url); }}
+                  onClick={() => navigator.clipboard.writeText(shareModal.url)}
                 >
                   <Copy className="w-3.5 h-3.5" /> Copy
                 </button>
               </div>
 
-              {/* Email + Text buttons */}
+              {/* Email + Text */}
               <div className="grid grid-cols-2 gap-2">
                 {shareModal.email ? (
                   <a
-                    href={`mailto:${shareModal.email}?subject=${encodeURIComponent(`Your Invoice ${shareModal.invoiceNum} – TruckPro Dispatch`)}&body=${encodeURIComponent(`Hi,\n\nPlease click the link below to view and pay your invoice:\n\n${shareModal.url}\n\nThank you!\n— TruckPro Dispatch`)}`}
+                    href={`mailto:${shareModal.email}?subject=${encodeURIComponent(`Invoice ${shareModal.invoiceNum} – TruckPro Dispatch`)}&body=${encodeURIComponent(`Hi,\n\nPlease click the link below to view and pay your invoice:\n\n${shareModal.url}\n\nThank you!\n— TruckPro Dispatch`)}`}
                     className="flex items-center justify-center gap-2 bg-blue-700 text-white font-bold py-3 rounded-xl text-sm"
                   >
                     <Mail className="w-4 h-4" /> Email
                   </a>
                 ) : (
-                  <div className="flex items-center justify-center gap-2 bg-gray-100 text-gray-400 font-semibold py-3 rounded-xl text-sm">
+                  <div className="flex items-center justify-center gap-2 bg-gray-100 text-gray-400 font-semibold py-3 rounded-xl text-sm cursor-not-allowed">
                     <Mail className="w-4 h-4" /> No Email
                   </div>
                 )}
 
                 {shareModal.phone ? (
                   <a
-                    href={`sms:${shareModal.phone}?body=${encodeURIComponent(`Hi! Here is your invoice ${shareModal.invoiceNum} from TruckPro Dispatch. View and pay here: ${shareModal.url}`)}`}
+                    href={`sms:${shareModal.phone}?body=${encodeURIComponent(`Hi! Your invoice ${shareModal.invoiceNum} from TruckPro Dispatch is ready. View and pay here:\n${shareModal.url}`)}`}
                     className="flex items-center justify-center gap-2 bg-green-600 text-white font-bold py-3 rounded-xl text-sm"
                   >
                     <MessageSquare className="w-4 h-4" /> Text
                   </a>
                 ) : (
-                  <div className="flex items-center justify-center gap-2 bg-gray-100 text-gray-400 font-semibold py-3 rounded-xl text-sm">
+                  <div className="flex items-center justify-center gap-2 bg-gray-100 text-gray-400 font-semibold py-3 rounded-xl text-sm cursor-not-allowed">
                     <MessageSquare className="w-4 h-4" /> No Phone
                   </div>
                 )}

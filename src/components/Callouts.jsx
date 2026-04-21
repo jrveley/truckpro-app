@@ -1,8 +1,8 @@
 import { useState, useEffect } from 'react';
 import {
   Plus, X, Phone, MapPin, Truck, User, ChevronDown, ChevronUp,
-  Calendar, CheckCircle, Clock, Loader, ClipboardList, Wrench,
-  Camera, ImagePlus, ZoomIn, Search, History, Hash, Users, Settings,
+  Calendar, CheckCircle, Clock, Loader, ClipboardList, Wrench, AlertTriangle,
+  Camera, ImagePlus, ZoomIn, Search, History, Hash, Users, FileText,
 } from 'lucide-react';
 import { doc, onSnapshot, setDoc } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -55,7 +55,7 @@ const SERVICES = [
   { label: 'Other', value: 'Other' },
 ];
 
-const EMPTY_ISSUE = { serviceType: '', serviceNeeded: '', servicePerformed: '' };
+const EMPTY_ISSUE = { serviceType: '', serviceNeeded: '', servicePerformed: '', serviceDeclined: '' };
 const EMPTY = {
   customerName: '', phone: '', truckType: TRUCK_TYPES[0],
   location: '', status: 'Scheduled', priority: 'Medium',
@@ -71,7 +71,7 @@ function matches(c, q) {
   return [
     c.woNumber, c.customerName, c.phone, c.location,
     c.assignedTo, c.truckType, c.status,
-    ...(c.issues || []).flatMap(i => [i.serviceType, i.serviceNeeded, i.servicePerformed]),
+    ...(c.issues || []).flatMap(i => [i.serviceType, i.serviceNeeded, i.servicePerformed, i.serviceDeclined]),
     ...(c.statusHistory || []).map(h => h.note),
   ].some(v => v && v.toLowerCase().includes(lower));
 }
@@ -95,7 +95,7 @@ async function compressImage(file) {
   });
 }
 
-export default function Callouts({ callouts }) {
+export default function Callouts({ callouts, onCreateInvoice }) {
   const [filter, setFilter]         = useState('All');
   const [search, setSearch]         = useState('');
   const [showForm, setShowForm]     = useState(false);
@@ -108,6 +108,7 @@ export default function Callouts({ callouts }) {
   const [employees, setEmployees]   = useState(DEFAULT_EMPLOYEES);
   const [showEmpModal, setShowEmpModal] = useState(false);
   const [newEmpName, setNewEmpName] = useState('');
+  const [previewWO, setPreviewWO]   = useState(null);
 
   useEffect(() => {
     const unsub = onSnapshot(doc(db, 'config', 'employees'), snap => {
@@ -141,7 +142,6 @@ export default function Callouts({ callouts }) {
     return (order[a.status] ?? 9) - (order[b.status] ?? 9) || new Date(b.createdAt) - new Date(a.createdAt);
   });
 
-  // ── Validation ───────────────────────────────────────────────────────────────
   function validate(f) {
     const e = {};
     if (!f.customerName.trim()) e.customerName = 'Required';
@@ -151,13 +151,12 @@ export default function Callouts({ callouts }) {
     return e;
   }
 
-  // ── Form helpers ─────────────────────────────────────────────────────────────
   function openAdd() {
     setForm({ ...EMPTY, issues: [{ ...EMPTY_ISSUE }], images: [] });
     setEditing(null); setErrors({}); setShowForm(true);
   }
   function openEdit(c) {
-    setForm({ ...c, issues: c.issues.map(i => ({ ...i })), images: [...(c.images || [])] });
+    setForm({ ...c, issues: c.issues.map(i => ({ ...EMPTY_ISSUE, ...i })), images: [...(c.images || [])] });
     setEditing(c.id); setErrors({}); setShowForm(true);
   }
   function closeForm() { setShowForm(false); }
@@ -206,7 +205,6 @@ export default function Callouts({ callouts }) {
     if (expanded === id) setExpanded(null);
   }
 
-  // ── Photo helpers ─────────────────────────────────────────────────────────────
   async function handleAddPhotos(calloutId, files) {
     if (!files || files.length === 0) return;
     setAddingPhotos(calloutId);
@@ -229,7 +227,6 @@ export default function Callouts({ callouts }) {
     await saveCallout({ ...c, images: (c.images || []).filter(img => img.id !== photoId) });
   }
 
-  // ── Render ────────────────────────────────────────────────────────────────────
   return (
     <div className="p-4 space-y-4">
       {/* Header */}
@@ -383,7 +380,7 @@ export default function Callouts({ callouts }) {
                       <div key={idx} className="rounded-xl border border-gray-200 overflow-hidden">
                         <div className="bg-gray-50 px-3 py-1.5">
                           <span className="text-xs font-bold text-gray-600 uppercase tracking-wide">
-                            Issue {issueCount > 1 ? idx + 1 : ''}
+                            {issueCount > 1 ? `Issue ${idx + 1}` : 'Issue'}
                           </span>
                         </div>
                         <div className="p-3 space-y-2">
@@ -411,6 +408,20 @@ export default function Callouts({ callouts }) {
                               {issue.servicePerformed || <span className="italic text-gray-400">Not yet completed</span>}
                             </p>
                           </div>
+                          {issue.serviceDeclined && (
+                            <>
+                              <div className="border-t border-dashed border-gray-200" />
+                              <div>
+                                <div className="flex items-center gap-1.5 mb-1">
+                                  <AlertTriangle className="w-3.5 h-3.5 text-orange-500" />
+                                  <span className="text-xs font-semibold text-orange-600">Recommended but Declined</span>
+                                </div>
+                                <p className="text-xs text-orange-700 leading-relaxed whitespace-pre-wrap">
+                                  {issue.serviceDeclined}
+                                </p>
+                              </div>
+                            </>
+                          )}
                         </div>
                       </div>
                     ))}
@@ -501,9 +512,16 @@ export default function Callouts({ callouts }) {
                     </div>
                   )}
 
-                  <div className="flex gap-2 pt-1 border-t border-gray-100">
-                    <button className="flex-1 text-xs font-semibold text-blue-700 py-1.5 rounded-lg bg-blue-50" onClick={() => openEdit(c)}>Edit</button>
-                    <button className="flex-1 text-xs font-semibold text-red-600 py-1.5 rounded-lg bg-red-50" onClick={() => handleDelete(c.id)}>Delete</button>
+                  {/* Action buttons */}
+                  <div className="flex gap-2 pt-1 border-t border-gray-100 flex-wrap">
+                    <button className="flex-1 text-xs font-semibold text-blue-700 py-1.5 rounded-lg bg-blue-50 whitespace-nowrap" onClick={() => openEdit(c)}>Edit</button>
+                    <button className="flex-1 text-xs font-semibold text-purple-700 py-1.5 rounded-lg bg-purple-50 whitespace-nowrap" onClick={() => setPreviewWO(c)}>Preview WO</button>
+                    {onCreateInvoice && (
+                      <button className="flex-1 text-xs font-semibold text-green-700 py-1.5 rounded-lg bg-green-50 whitespace-nowrap" onClick={() => onCreateInvoice(c)}>
+                        Create Invoice
+                      </button>
+                    )}
+                    <button className="flex-1 text-xs font-semibold text-red-600 py-1.5 rounded-lg bg-red-50 whitespace-nowrap" onClick={() => handleDelete(c.id)}>Delete</button>
                   </div>
                 </div>
               )}
@@ -512,7 +530,7 @@ export default function Callouts({ callouts }) {
         })}
       </div>
 
-      {/* Modal form */}
+      {/* Work Order Form modal */}
       {showForm && (
         <div className="fixed inset-0 bg-black/40 z-50 flex items-end" onClick={closeForm}>
           <div className="bg-white w-full rounded-t-2xl max-h-[92vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
@@ -624,6 +642,13 @@ export default function Callouts({ callouts }) {
                           </div>
                           <textarea className={`${inp()} resize-none`} rows={2} placeholder="Describe what was done..." value={issue.servicePerformed} onChange={e => issueField(idx, 'servicePerformed', e.target.value)} />
                         </div>
+                        <div>
+                          <div className="flex items-center gap-1.5 mb-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 text-orange-500" />
+                            <label className="text-xs font-semibold text-orange-600">Recommended but Declined</label>
+                          </div>
+                          <textarea className={`${inp()} resize-none`} rows={2} placeholder="Services recommended to the customer that were declined..." value={issue.serviceDeclined || ''} onChange={e => issueField(idx, 'serviceDeclined', e.target.value)} />
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -633,6 +658,156 @@ export default function Callouts({ callouts }) {
               <button className="w-full bg-blue-700 text-white font-bold py-3 rounded-xl" onClick={handleSave}>
                 {editing ? 'Save Changes' : 'Create Work Order'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* WO Preview modal */}
+      {previewWO && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-end" onClick={() => setPreviewWO(null)}>
+          <div className="bg-white w-full rounded-t-2xl max-h-[92vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between p-4 border-b border-gray-100 sticky top-0 bg-white z-10">
+              <div>
+                <p className="text-xs font-bold text-blue-700 font-mono tracking-wide">WO# {previewWO.woNumber}</p>
+                <h2 className="text-base font-bold text-gray-900">{previewWO.customerName}</h2>
+              </div>
+              <button onClick={() => setPreviewWO(null)}><X className="w-5 h-5 text-gray-500" /></button>
+            </div>
+
+            <div className="p-4 space-y-4">
+              {/* Status & priority */}
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className={`flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full ${STATUS_STYLE[previewWO.status]?.bg} ${STATUS_STYLE[previewWO.status]?.text}`}>
+                  {STATUS_STYLE[previewWO.status]?.icon} {previewWO.status}
+                </span>
+                <span className={`text-xs font-semibold px-2.5 py-1 rounded-full ${PRIORITY_STYLE[previewWO.priority]}`}>
+                  {previewWO.priority} Priority
+                </span>
+                <span className="text-xs text-gray-400 ml-auto">{fmtDate(previewWO.createdAt)}</span>
+              </div>
+
+              {/* Customer info */}
+              <div className="bg-gray-50 rounded-xl p-3 space-y-2.5">
+                <p className="text-xs font-bold text-gray-500 uppercase tracking-wide">Customer & Job Info</p>
+                <div className="grid grid-cols-2 gap-x-4 gap-y-2.5">
+                  <Detail icon={<Phone className="w-3.5 h-3.5" />}    label="Phone"      value={previewWO.phone} />
+                  <Detail icon={<Truck className="w-3.5 h-3.5" />}    label="Truck"      value={previewWO.truckType} />
+                  <Detail icon={<MapPin className="w-3.5 h-3.5" />}   label="Location"   value={previewWO.location} />
+                  <Detail icon={<User className="w-3.5 h-3.5" />}     label="Technician" value={previewWO.assignedTo} />
+                  {previewWO.scheduledAt && (
+                    <Detail icon={<Calendar className="w-3.5 h-3.5" />} label="Scheduled" value={fmtDate(previewWO.scheduledAt)} />
+                  )}
+                </div>
+              </div>
+
+              {/* Metrics */}
+              <div className="grid grid-cols-3 gap-2">
+                <MetricBox
+                  label="Labor"
+                  value={previewWO.laborHours ? `${previewWO.laborHours} hrs` : '—'}
+                  sub={previewWO.laborHours ? `$${(Number(previewWO.laborHours) * 285).toFixed(2)}` : '@$285/hr'}
+                  color="text-blue-700"
+                />
+                <MetricBox
+                  label="Mileage"
+                  value={previewWO.milesDriven ? `${previewWO.milesDriven} mi` : '—'}
+                  sub={previewWO.milesDriven ? `$${(Number(previewWO.milesDriven) * 3).toFixed(2)}` : '@$3/mi'}
+                  color="text-purple-700"
+                />
+                <MetricBox
+                  label="Deposit"
+                  value={previewWO.depositFee ? `$${Number(previewWO.depositFee).toFixed(2)}` : '—'}
+                  color="text-green-700"
+                />
+              </div>
+
+              {/* Services */}
+              <div>
+                <p className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-2">Services</p>
+                <div className="space-y-3">
+                  {(previewWO.issues || []).map((issue, idx) => (
+                    <div key={idx} className="border border-gray-200 rounded-xl overflow-hidden">
+                      <div className="bg-gray-50 px-3 py-1.5 flex items-center gap-2">
+                        {issue.serviceType
+                          ? <span className="text-xs font-bold text-blue-700">{issue.serviceType}</span>
+                          : <span className="text-xs font-bold text-gray-500">Issue {idx + 1}</span>
+                        }
+                      </div>
+                      <div className="p-3 space-y-2.5">
+                        {issue.serviceNeeded && (
+                          <div>
+                            <div className="flex items-center gap-1.5 mb-1">
+                              <ClipboardList className="w-3.5 h-3.5 text-amber-500" />
+                              <span className="text-xs font-semibold text-amber-700">Service Needed</span>
+                            </div>
+                            <p className="text-xs text-gray-700 leading-relaxed">{issue.serviceNeeded}</p>
+                          </div>
+                        )}
+                        {issue.servicePerformed && (
+                          <div>
+                            <div className="flex items-center gap-1.5 mb-1">
+                              <Wrench className="w-3.5 h-3.5 text-green-600" />
+                              <span className="text-xs font-semibold text-green-700">Service Performed</span>
+                            </div>
+                            <p className="text-xs text-gray-700 leading-relaxed">{issue.servicePerformed}</p>
+                          </div>
+                        )}
+                        {issue.serviceDeclined && (
+                          <div>
+                            <div className="flex items-center gap-1.5 mb-1">
+                              <AlertTriangle className="w-3.5 h-3.5 text-orange-500" />
+                              <span className="text-xs font-semibold text-orange-600">Recommended but Declined</span>
+                            </div>
+                            <p className="text-xs text-orange-700 leading-relaxed">{issue.serviceDeclined}</p>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Status history */}
+              <div className="rounded-xl border border-gray-200 overflow-hidden">
+                <div className="flex items-center gap-1.5 bg-gray-50 px-3 py-2">
+                  <History className="w-4 h-4 text-gray-500" />
+                  <span className="text-xs font-bold text-gray-600 uppercase tracking-wide">Status History</span>
+                </div>
+                <div className="p-3">
+                  <div className="relative">
+                    <div className="absolute left-[7px] top-2 bottom-2 w-px bg-gray-200" />
+                    <div className="space-y-3">
+                      {(previewWO.statusHistory || []).map((h, i) => {
+                        const st = STATUS_STYLE[h.status] || STATUS_STYLE['Scheduled'];
+                        const isLast = i === (previewWO.statusHistory || []).length - 1;
+                        return (
+                          <div key={i} className="flex items-start gap-3 pl-1">
+                            <span className={`w-3.5 h-3.5 rounded-full border-2 border-white shrink-0 mt-0.5 relative z-10 ${isLast ? st.dot : 'bg-gray-300'}`} />
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className={`text-xs font-bold ${isLast ? st.text : 'text-gray-500'}`}>{h.status}</span>
+                                <span className="text-xs text-gray-400 shrink-0">{fmtDateShort(h.changedAt)}</span>
+                              </div>
+                              {h.note && <p className="text-xs text-gray-500 mt-0.5">{h.note}</p>}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Create Invoice from preview */}
+              {onCreateInvoice && (
+                <button
+                  className="w-full bg-green-600 text-white font-bold py-3 rounded-xl text-sm flex items-center justify-center gap-2 active:bg-green-700"
+                  onClick={() => { onCreateInvoice(previewWO); setPreviewWO(null); }}
+                >
+                  <FileText className="w-4 h-4" /> Create Invoice from this Work Order
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -650,7 +825,6 @@ export default function Callouts({ callouts }) {
               <button onClick={() => setShowEmpModal(false)}><X className="w-5 h-5 text-gray-500" /></button>
             </div>
             <div className="p-4 space-y-3">
-              {/* Add new */}
               <div className="flex gap-2">
                 <input
                   className="flex-1 border border-gray-200 rounded-lg px-3 py-2 text-sm bg-gray-50 focus:outline-none focus:border-blue-400"
@@ -659,14 +833,10 @@ export default function Callouts({ callouts }) {
                   onChange={e => setNewEmpName(e.target.value)}
                   onKeyDown={e => e.key === 'Enter' && addEmployee()}
                 />
-                <button
-                  className="bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-lg"
-                  onClick={addEmployee}
-                >
+                <button className="bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-lg" onClick={addEmployee}>
                   Add
                 </button>
               </div>
-              {/* Employee list */}
               <div className="space-y-2">
                 {employees.map(emp => (
                   <div key={emp} className="flex items-center justify-between bg-gray-50 rounded-lg px-3 py-2.5">
@@ -716,7 +886,7 @@ function Detail({ icon, label, value }) {
       <span className="text-gray-400 mt-0.5 shrink-0">{icon}</span>
       <div>
         <p className="text-xs text-gray-400">{label}</p>
-        <p className="text-xs font-semibold text-gray-700">{value}</p>
+        <p className="text-xs font-semibold text-gray-700">{value || '—'}</p>
       </div>
     </div>
   );

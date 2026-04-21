@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Truck, CheckCircle, Clock, ExternalLink, AlertCircle } from 'lucide-react';
+import { Truck, CheckCircle, Clock, ExternalLink, AlertCircle, ClipboardList, Wrench, AlertTriangle } from 'lucide-react';
 import { getPublicInvoice } from '../store';
 import { fmtCurrency, fmtDate } from '../store';
 
@@ -104,6 +104,50 @@ export default function PublicInvoice({ token }) {
                 <span>{fmtCurrency(total)}</span>
               </div>
             </div>
+
+            {/* Work order notes */}
+            {invoice.woNotes && invoice.woNotes.length > 0 && (
+              <div className="border-t border-gray-100 pt-4 space-y-3">
+                <p className="text-xs font-bold text-gray-500 uppercase tracking-wide">Work Order Notes</p>
+                {invoice.woNotes.map((n, i) => (
+                  <div key={i} className="space-y-2">
+                    {n.serviceType && (
+                      <span className="inline-block text-xs font-semibold px-2 py-0.5 rounded-full bg-blue-100 text-blue-700">
+                        {n.serviceType}
+                      </span>
+                    )}
+                    {n.serviceNeeded && (
+                      <div className="flex items-start gap-2">
+                        <ClipboardList className="w-3.5 h-3.5 text-amber-500 mt-0.5 shrink-0" />
+                        <div>
+                          <p className="text-xs font-semibold text-amber-700">Service Needed</p>
+                          <p className="text-xs text-gray-600 mt-0.5">{n.serviceNeeded}</p>
+                        </div>
+                      </div>
+                    )}
+                    {n.servicePerformed && (
+                      <div className="flex items-start gap-2">
+                        <Wrench className="w-3.5 h-3.5 text-green-600 mt-0.5 shrink-0" />
+                        <div>
+                          <p className="text-xs font-semibold text-green-700">Service Performed</p>
+                          <p className="text-xs text-gray-600 mt-0.5">{n.servicePerformed}</p>
+                        </div>
+                      </div>
+                    )}
+                    {n.serviceDeclined && (
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="w-3.5 h-3.5 text-orange-500 mt-0.5 shrink-0" />
+                        <div>
+                          <p className="text-xs font-semibold text-orange-600">Recommended but Declined</p>
+                          <p className="text-xs text-orange-700 mt-0.5">{n.serviceDeclined}</p>
+                        </div>
+                      </div>
+                    )}
+                    {i < invoice.woNotes.length - 1 && <div className="border-t border-dashed border-gray-100" />}
+                  </div>
+                ))}
+              </div>
+            )}
 
             {/* Paid info */}
             {isPaid && (
